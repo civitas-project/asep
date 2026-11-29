@@ -14,8 +14,21 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextExcerpt {
-    pub path: PathBuf,
+    /// Token estimate for the *original* source content (as reported by
+    /// srcdump). This is a tokenizer estimate of the file, not of the
+    /// serialized bundle entry, and is retained for transparency only.
     pub tokens_est: u64,
+    /// Estimate of the tokens actually emitted into this bundle entry
+    /// (path + processed content + wrapper), using the conservative bytes/4
+    /// heuristic. This is the value charged to the budget. It is an
+    /// *estimate*, never a provider-reported or exact count; see
+    /// `token_measurement`.
+    pub emitted_tokens_est: u64,
+    /// How `emitted_tokens_est` was derived: `"estimated"` (bytes/4
+    /// heuristic) — never `"provider_reported"`. Provider-reported usage is
+    /// only available from the runtime and is not mixed into this field.
+    pub token_measurement: String,
+    pub path: PathBuf,
     pub content: String,
 }
 
@@ -79,14 +92,20 @@ fn estimate_tokens_fallback(raw: &str) -> u64 {
     }
 }
 
-/// Extract `(tokens_est, content)` for one file via `srcdump` NDJSON output.
-/// Falls back to raw file contents when no parsable file entry exists.
-/// Returns an error only when the file cannot be read.
+/// Extract `(original_tokens_est, emitted_tokens_est, content)` for one file
+/// via `srcdump` NDJSON output. Falls back to raw file contents when no
+/// parsable file entry exists. Returns an error only when the file cannot be
+/// read.
+///
+/// `original_tokens_est` reflects srcdump's tokenizer estimate of the original
+/// source content. `emitted_tokens_est` is a conservative bytes/4 estimate of
+/// the *serialized bundle contribution* (path + processed content) and is the
+/// value charged to the budget.
 fn excerpt_for_file(
     formatter: &mut Formatter,
     root: &Path,
     file: &Path,
-) -> Result<(u64, String), String> {
+) -> Result<(u64, u64, String), String> {
     let full = safe_source_path(root, file)?;
     let mut output: Vec<u8> = Vec::new();
     if formatter
@@ -95,7 +114,7 @@ fn excerpt_for_file(
     {
         return Err(format!("unreadable file: {}", full.display()));
     }
-    let mut tokens_est: u64 = 0;
+    let mut original_tokens_est: u64 = 0;
     let mut content = String::new();
     let mut found = false;
     let text = String::from_utf8_lossy(&output);
@@ -105,7 +124,7 @@ fn excerpt_for_file(
         .find(|value| value.get("type").and_then(|t| t.as_str()) == Some("file"));
     match entry {
         Some(value) => {
-            tokens_est = value
+            original_tokens_est = value
                 .get("tokens_est")
                 .and_then(|t| t.as_u64())
                 .unwrap_or(0);
@@ -121,7 +140,7 @@ fn excerpt_for_file(
     if !found {
         match std::fs::read_to_string(&full) {
             Ok(raw) => {
-                tokens_est = estimate_tokens_fallback(&raw);
+                original_tokens_est = estimate_tokens_fallback(&raw);
                 content = raw;
             }
             Err(_) => {
@@ -129,7 +148,11 @@ fn excerpt_for_file(
             }
         }
     }
-    Ok((tokens_est, content))
+    // Emitted contribution: path + content, serialized roughly as the bundle
+    // entry. Conservative bytes/4 heuristic; never claimed exact.
+    let emitted_raw = format!("{}{}", file.display(), content);
+    let emitted_tokens_est = estimate_tokens_fallback(&emitted_raw);
+    Ok((original_tokens_est, emitted_tokens_est, content))
 }
 
 /// Compiles a bounded context bundle from an explicit file list. No impact
@@ -163,13 +186,16 @@ pub fn compile_context_files(
         if !truncation.is_empty() {
             break;
         }
-        let (tokens_est, content) = excerpt_for_file(&mut formatter, root, file)?;
-        tracker.record_tokens(tokens_est);
+        let (original_tokens_est, emitted_tokens_est, content) =
+            excerpt_for_file(&mut formatter, root, file)?;
+        tracker.record_tokens(emitted_tokens_est);
         match tracker.exceeded() {
             Some(_) => truncation = tracker.blocked_message().unwrap_or_default(),
             None => excerpts.push(ContextExcerpt {
                 path: file.clone(),
-                tokens_est,
+                tokens_est: original_tokens_est,
+                emitted_tokens_est,
+                token_measurement: "estimated".to_string(),
                 content,
             }),
         }

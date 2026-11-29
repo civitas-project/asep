@@ -286,12 +286,12 @@ fn test_scaffold_opencode_agents_merges_without_clobbering_existing_agents() {
     assert_eq!(leader_system, "You are a custom leader agent.");
     assert_eq!(
         parsed["agents"]["executor"]["description"],
-        "Fast coding executor in a bounded executor-judge pipeline."
+        "Optional bounded implementation subagent."
     );
     assert_eq!(parsed["agents"]["executor"]["mode"], "subagent");
     assert_eq!(
         parsed["agents"]["judge"]["description"],
-        "Read-only reviewer verifying executor output against task, diff, and test evidence."
+        "Optional read-only reviewer."
     );
     assert_eq!(parsed["agents"]["judge"]["mode"], "subagent");
     assert_eq!(
@@ -330,16 +330,18 @@ fn test_scaffold_opencode_agents_writes_full_presets() {
 
     // Native-first, conditional activation; no mandatory PRD/TDD or delegation.
     let lead_system = parsed["agents"]["leader"]["system"].as_str().unwrap();
-    assert!(lead_system.contains("native tools"));
+    assert!(lead_system.contains("decision authority"));
     assert!(!lead_system.contains("docs/PRD.md"));
     assert!(!lead_system.contains("docs/TDD.md"));
     assert!(!lead_system.contains("executor-judge"));
 
-    // Executor and judge carry their own scope and step rules.
+    // Executor and judge are optional, conditional, and authority-preserving.
     let exec_system = parsed["agents"]["executor"]["system"].as_str().unwrap();
-    assert!(exec_system.contains("BLOCKED: task needs smaller scope"));
+    assert!(exec_system.contains("Never grant ACCEPTED"));
+    assert!(exec_system.contains("Do not require PRD/TDD"));
     let judge_system = parsed["agents"]["judge"]["system"].as_str().unwrap();
-    assert!(judge_system.contains("at most 20 steps"));
+    assert!(judge_system.contains("Never grant ACCEPTED"));
+    assert!(judge_system.contains("read-only"));
 
     // Explorer must stay read-only while keeping read + srcdump/srcidx access.
     let explorer_perms = parsed["agents"]["explorer"]["permissions"]
@@ -713,11 +715,14 @@ fn test_leader_system_uses_conditional_activation() {
     let leader_system = parsed["agents"]["leader"]["system"].as_str().unwrap();
     let normalized = leader_system.to_ascii_lowercase().replace('`', "");
 
-    assert!(normalized.contains("native tools"));
-    assert!(normalized.contains("optional"));
+    assert!(normalized.contains("decision authority"));
+    assert!(normalized.contains("user-selected model"));
+    assert!(normalized.contains("native execution"));
+    assert!(normalized.contains("simple, bounded requests"));
     assert!(!normalized.contains("asep affected <changed-paths>"));
     assert!(!normalized.contains("prd/tdd approval"));
     assert!(!normalized.contains("full suite is reserved for merges to main"));
+    assert!(!normalized.contains("executor-judge"));
 }
 
 // @test:ARCH-06
@@ -750,7 +755,9 @@ fn test_generated_presets_are_direct_execution_first() {
     let leader = &config["agents"]["leader"];
     let system = leader["system"].as_str().unwrap();
     assert_eq!(leader["asep_managed"].as_str(), Some("asep-managed-v2"));
-    assert!(system.contains("native tools"));
+    assert!(system.contains("decision authority"));
+    assert!(system.contains("user-selected model"));
+    assert!(system.contains("native execution"));
     assert!(!system.contains("PRD/TDD approval"));
     assert!(!system.contains("asep affected <changed-paths>"));
     assert!(!system.contains("executor-judge"));
